@@ -1,0 +1,159 @@
+import os, json, math, requests
+import pandas as pd
+import numpy as np
+
+ACTIVOS = ["SOLUSDT", "ADAUSDT", "UNIUSDT"]
+REGLAS = {
+    "SOLUSDT": {"step": 0.01, "min_q": 0.01, "min_n": 5.0},
+    "ADAUSDT": {"step": 1.0,  "min_q": 1.0,  "min_n": 5.0},
+    "UNIUSDT": {"step": 0.1,  "min_q": 0.1,  "min_n": 5.0}
+}
+PROTO = "https" + ":" + "//"
+HOSTS = [".".join(["fapi", "binance", "com"]), ".".join(["data-api", "binance", "vision"])]
+
+def enviar_telegram(msg):
+    tk = os.getenv("TELEGRAM_TOKEN", "").strip()
+    cid = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not tk or not cid:
+        print("Aviso Telegram: Faltan credenciales en entorno.")
+        return
+    url = PROTO + "/".join(["api.telegram.org", "bot" + tk, "sendMessage"])
+    try:
+        r = requests.post(url, json={"chat_id": cid, "text": msg, "parse_mode": "Markdown"}, timeout=15)
+        if r.status_code != 200:
+            print("Error HTTP Telegram:", r.status_code, r.text)
+    except Exception as e:
+        print("Error Telegram:", e)
+
+def cargar_estado():
+    if os.path.exists("estado_bot.json"):
+        try:
+            with open("estado_bot.json", "r") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {"balance": 100.00, "ultimas_velas": {}, "posiciones": {}, "historial": []}
+
+def guardar_estado(st):
+    with open("estado_bot.json", "w") as f:
+        json.dump(st, f, indent=2)
+    if st["historial"]:
+        pd.DataFrame(st["historial"]).to_csv("historial_trades.csv", index=False)
+
+def ajustar_lote(sym, qty_t, precio):
+    r = REGLAS[sym]
+    qty = round(math.floor(qty_t / r["step"]) * r["step"], 6)
+    return qty if (qty >= r["min_q"] and (qty * precio) >= r["min_n"]) else 0.0
+
+def descargar_y_preparar(sym, limite=950):
+    rutas = [["fapi", "v1", "klines"], ["api", "v3", "klines"]]
+    raw = None
+    for h, ruta in zip(HOSTS, rutas):
+        try:
+            url = PROTO + "/".join([h] + ruta)
+            r = requests.get(url, params={"symbol": sym, "interval": "15m", "limit": limite}, timeout=15)
+            if r.status_code == 200 and isinstance(r.json(), list):
+                raw = r.json(); break
+        except Exception:
+            continue
+    if not raw: return pd.DataFrame()
+    df = pd.DataFrame(raw, columns=["ot","o","h","l","c","v","ct","qv","nt","tb","tq","ig"])[["ot","o","h","l","c","v"]].iloc[:-1].reset_index(drop=True)
+    for col in ["o","h","l","c","v"]: df[col] = df[col].astype(float)
+    df["ot"] = df["ot"].astype(np.int64)
+    df["dt"] = pd.to_datetime(df["ot"], unit="ms", utc=True)
+    df["dt_vet"] = df["dt"].dt.tz_convert("Etc/GMT+4")
+    df["h_key"] = df["dt"].dt.floor("1h")
+    tr15 = np.maximum(df["h"]-df["l"], np.maximum(abs(df["h"]-df["c"].shift(1)), abs(df["l"]-df["c"].shift(1))))
+    df["atr15"] = tr15.ewm(alpha=1/14, adjust=False).mean()
+    df["vsma15"] = df["v"].rolling(20).mean()
+
+    d1 = df.set_index("dt").resample("1h").agg({"o":"first","h":"max","l":"min","c":"last"}).dropna()
+    tr1 = np.maximum(d1["h"]-d1["l"], np.maximum(abs(d1["h"]-d1["c"].shift(1)), abs(d1["l"]-d1["c"].shift(1))))
+    d1["atr1"] = tr1.ewm(alpha=1/14, adjust=False).mean()
+    d1["ema200"] = d1["c"].ewm(span=200, adjust=False).mean()
+    fvg_d, fvg_t, fvg_b = np.zeros(len(d1), dtype=int), np.full(len(d1), np.nan), np.full(len(d1), np.nan)
+    H1, L1, C1, EMA, ATR1 = d1["h"].values, d1["l"].values, d1["c"].values, d1["ema200"].values, d1["atr1"].values
+    act_d, act_t, act_b, edad = 0, np.nan, np.nan, 0
+    for i in range(2, len(d1)):
+        if act_d != 0:
+            edad += 1
+            if edad > 36 or (act_d == -1 and C1[i] > act_t): act_d = 0
+        if H1[i] < L1[i-2] and C1[i] < EMA[i] and (L1[i-2] - H1[i]) >= ATR1[i] * 0.4:
+            act_d, act_t, act_b, edad = -1, L1[i-2], H1[i], 0
+        fvg_d[i], fvg_t[i], fvg_b[i] = act_d, act_t, act_b
+    d1["fvg_d"], d1["fvg_t"], d1["fvg_b"] = fvg_d, fvg_t, fvg_b
+    m = df.merge(d1[["fvg_d","fvg_t","fvg_b"]].shift(1), left_on="h_key", right_index=True, how="left")
+    H, L = m["h"].values, m["l"].values
+    sh = (pd.Series(H).shift(2) > pd.Series(H).shift(3)) & (pd.Series(H).shift(2) > pd.Series(H).shift(4)) & \
+         (pd.Series(H).shift(2) > pd.Series(H).shift(1)) & (pd.Series(H).shift(2) > pd.Series(H))
+    sl = (pd.Series(L).shift(2) < pd.Series(L).shift(3)) & (pd.Series(L).shift(2) < pd.Series(L).shift(4)) & \
+         (pd.Series(L).shift(2) < pd.Series(L).shift(1)) & (pd.Series(L).shift(2) < pd.Series(L))
+    m["piv_h"] = np.where(sh, pd.Series(H).shift(2), np.nan)
+    m["piv_l"] = np.where(sl, pd.Series(L).shift(2), np.nan)
+    m["piv_h"] = m["piv_h"].ffill()
+    m["piv_l"] = m["piv_l"].ffill()
+    return m.dropna(subset=["piv_h","piv_l","atr15","vsma15"]).reset_index(drop=True)
+
+def evaluar_senal_actual(df):
+    C, H, L, ATR = df["c"].values, df["h"].values, df["l"].values, df["atr15"].values
+    VOL, VSMA, HR = df["v"].values, df["vsma15"].values, df["dt"].dt.hour.values
+    FD, FT, FB = df["fvg_d"].values, df["fvg_t"].values, df["fvg_b"].values
+    PH, PL = df["piv_h"].values, df["piv_l"].values
+    en_fvg_d, orden, senal_final = 0, None, None
+    for i in range(5, len(df)):
+        senal_final = None
+        if FD[i] == -1 and H[i] >= FB[i] and C[i] <= FT[i]: en_fvg_d = -1
+        elif FD[i] == 0: en_fvg_d = 0
+        if orden is not None:
+            elvl, slvl, ttl = orden
+            if ttl <= 0 or H[i] >= slvl: orden = None
+            elif H[i] >= elvl and C[i] < elvl:
+                dist = abs(C[i] - slvl)
+                if 0.004 <= (dist / C[i]) <= 0.025:
+                    senal_final = (float(C[i]), float(slvl), float(C[i] - dist * 2.8), float(dist))
+                orden = None
+            else: orden = (elvl, slvl, ttl - 1)
+        if orden is None and en_fvg_d == -1 and VOL[i] > VSMA[i] and (7 <= HR[i] <= 20):
+            if C[i] < PL[i] and C[i-1] >= PL[i]:
+                orden = (PL[i], PH[i] + ATR[i] * 0.2, 10)
+    return senal_final
+
+def ejecutar_ciclo():
+    st = cargar_estado()
+    for sym in ACTIVOS:
+        df = descargar_y_preparar(sym, 950)
+        if df.empty or len(df) < 50: continue
+        ult_ms = int(df["ot"].iloc[-1])
+        if ult_ms <= st.get("ultimas_velas", {}).get(sym, 0): continue
+        vela = df.iloc[-1]
+        h_vet = vela["dt_vet"].strftime("%Y-%m-%d %H:%M")
+        h_tv = (vela["dt_vet"] + pd.Timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
+
+        if sym in st["posiciones"]:
+            p = st["posiciones"][sym]
+            cerrar, xp, mot = False, float(vela["c"]), ""
+            if vela["h"] >= p["sl"]: cerrar, xp, mot = True, p["sl"], "SL"
+            elif vela["l"] <= p["tp"]: cerrar, xp, mot = True, p["tp"], "TP"
+            if cerrar:
+                neto = ((p["ep"] - xp) * p["qty"]) - ((p["qty"] * p["ep"] + p["qty"] * xp) * 0.0003)
+                st["balance"] = round(st["balance"] + neto, 2)
+                st["historial"].append({"Activo": sym, "Dir": "SHORT", "Entrada": p["tin"], "Salida": h_vet, "Motivo": mot, "PyG": round(neto, 2), "Balance": st["balance"]})
+                del st["posiciones"][sym]
+                enviar_telegram(f"[CIERRE] *BOT 08 ({sym})*\nMotivo: `{mot}` | PyG: `${neto:+.2f}`\nBalance Shadow: `${st['balance']:.2f}`\nVela VET: `{h_vet}` (TV: `{h_tv}`)")
+
+        sen = evaluar_senal_actual(df)
+        if sen is not None and sym not in st["posiciones"] and st["balance"] > 15.0:
+            c, sl, tp, dist = sen
+            qty = ajustar_lote(sym, min((st["balance"] * 0.0075) / dist, (st["balance"] * 10.0) / c), c)
+            if qty > 0:
+                st["posiciones"][sym] = {"dir": "SHORT", "ep": c, "sl": round(sl, 4), "tp": round(tp, 4), "qty": qty, "tin": h_vet}
+                enviar_telegram(f"[ENTRADA] *BOT 08 - {sym}*\nLado: *SHORT* (`FVG 1H + Pullback`)\nPrecio: `{c:.4f}` | SL: `{sl:.4f}` | TP: `{tp:.4f}`\nVela Gatillo VET: `{h_vet}` | *Hora TV: `{h_tv}`*")
+
+        st.setdefault("ultimas_velas", {})[sym] = ult_ms
+
+    guardar_estado(st)
+    if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
+        enviar_telegram(f"[B08-Pullback] Test Shadow exitoso. Balance: `${st['balance']:.2f}`.")
+
+if __name__ == "__main__":
+    ejecutar_ciclo()
