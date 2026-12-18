@@ -97,13 +97,13 @@ def preparar_datos(df):
     m["piv_l"] = pd.Series(np.where(sl, pd.Series(L).shift(2), np.nan)).ffill().values
     return m.dropna(subset=["piv_h","piv_l","atr15","vsma15"]).reset_index(drop=True)
 
-def evaluar_senal(df):
+def evaluar_senal_hasta(df, idx_fin):
     C, H, L, ATR = df["c"].values, df["h"].values, df["l"].values, df["atr15"].values
     VOL, VSMA, HR = df["v"].values, df["vsma15"].values, df["dt"].dt.hour.values
     FD, FT, FB = df["fvg_d"].values, df["fvg_t"].values, df["fvg_b"].values
     PH, PL = df["piv_h"].values, df["piv_l"].values
     en_fvg_d, orden, senal_final = 0, None, None
-    for i in range(5, len(df)):
+    for i in range(5, idx_fin + 1):
         senal_final = None
         if FD[i] == -1 and H[i] >= FB[i] and C[i] <= FT[i]: en_fvg_d = -1
         elif FD[i] == 0: en_fvg_d = 0
@@ -126,30 +126,37 @@ def ejecutar_ciclo():
     for sym in ACTIVOS:
         df = descargar_futuros_15m(sym, 950)
         if df.empty or len(df) < 50: continue
-        ult_ms = int(df["ot"].iloc[-1])
-        if ult_ms <= st.get("ultimas_velas", {}).get(sym, 0): continue
-        vela = df.iloc[-1]
-        h_vet = vela["dt_vet"].strftime("%Y-%m-%d %H:%M")
-        h_tv = (vela["dt_vet"] + pd.Timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
-        if sym in st["posiciones"]:
-            p = st["posiciones"][sym]
-            cerrar, xp, mot = False, float(vela["c"]), ""
-            if vela["h"] >= p["sl"]: cerrar, xp, mot = True, p["sl"], "SL"
-            elif vela["l"] <= p["tp"]: cerrar, xp, mot = True, p["tp"], "TP"
-            if cerrar:
-                neto = ((p["ep"] - xp) * p["qty"]) - ((p["qty"] * p["ep"] + p["qty"] * xp) * 0.0005)
-                st["balance"] = round(st["balance"] + neto, 2)
-                st["historial"].append({"Activo": sym, "Dir": "SHORT", "Entrada": p["tin"], "Salida": h_vet, "Motivo": mot, "PyG": round(neto, 2), "Balance": st["balance"]})
-                del st["posiciones"][sym]
-                enviar_telegram(f"[CIERRE] *BOT 08 V1 ({sym})*\nMotivo: `{mot}` | PyG: `${neto:+.2f}`\nBalance: `${st['balance']:.2f}` | VET: `{h_vet}`")
-        sen = evaluar_senal(df)
-        if sen is not None and sym not in st["posiciones"] and st["balance"] > 10.0:
-            c, sl, tp, dist = sen
-            qty = ajustar_lote(sym, min((st["balance"] * 0.0040) / dist, (st["balance"] * 10.0) / c), c)
-            if qty > 0:
-                st["posiciones"][sym] = {"dir": "SHORT", "ep": c, "sl": round(sl, 4), "tp": round(tp, 4), "qty": qty, "tin": h_vet}
-                enviar_telegram(f"[ENTRADA] *BOT 08 V1 - {sym}*\nLado: *SHORT* | Precio: `{c:.4f}` | SL: `{sl:.4f}` | TP: `{tp:.4f}`\nVET: `{h_vet}` | *TV: `{h_tv}`*")
-        st.setdefault("ultimas_velas", {})[sym] = ult_ms
+        ult_registrada = st.get("ultimas_velas", {}).get(sym, 0)
+        if ult_registrada == 0:
+            indices_nuevos = [len(df) - 1]
+        else:
+            indices_nuevos = [idx for idx in range(5, len(df)) if int(df["ot"].iloc[idx]) > ult_registrada]
+        if not indices_nuevos: continue
+
+        for idx in indices_nuevos:
+            vela = df.iloc[idx]
+            ult_ms = int(vela["ot"])
+            h_vet = vela["dt_vet"].strftime("%Y-%m-%d %H:%M")
+            h_tv = (vela["dt_vet"] + pd.Timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
+            if sym in st["posiciones"]:
+                p = st["posiciones"][sym]
+                cerrar, xp, mot = False, float(vela["c"]), ""
+                if vela["h"] >= p["sl"]: cerrar, xp, mot = True, p["sl"], "SL"
+                elif vela["l"] <= p["tp"]: cerrar, xp, mot = True, p["tp"], "TP"
+                if cerrar:
+                    neto = ((p["ep"] - xp) * p["qty"]) - ((p["qty"] * p["ep"] + p["qty"] * xp) * 0.0005)
+                    st["balance"] = round(st["balance"] + neto, 2)
+                    st["historial"].append({"Activo": sym, "Dir": "SHORT", "Entrada": p["tin"], "Salida": h_vet, "Motivo": mot, "PyG": round(neto, 2), "Balance": st["balance"]})
+                    del st["posiciones"][sym]
+                    enviar_telegram(f"[CIERRE] *BOT 08 V1 ({sym})*\nMotivo: `{mot}` | PyG: `${neto:+.2f}`\nBalance: `${st['balance']:.2f}` | VET: `{h_vet}`")
+            sen = evaluar_senal_hasta(df, idx)
+            if sen is not None and sym not in st["posiciones"] and st["balance"] > 10.0:
+                c, sl, tp, dist = sen
+                qty = ajustar_lote(sym, min((st["balance"] * 0.0040) / dist, (st["balance"] * 10.0) / c), c)
+                if qty > 0:
+                    st["posiciones"][sym] = {"dir": "SHORT", "ep": c, "sl": round(sl, 4), "tp": round(tp, 4), "qty": qty, "tin": h_vet}
+                    enviar_telegram(f"[ENTRADA] *BOT 08 V1 - {sym}*\nLado: *SHORT* | Precio: `{c:.4f}` | SL: `{sl:.4f}` | TP: `{tp:.4f}`\nVET: `{h_vet}` | *TV: `{h_tv}`*")
+            st.setdefault("ultimas_velas", {})[sym] = ult_ms
     guardar_estado(st)
     if os.getenv("GITHUB_EVENT_NAME") == "workflow_dispatch":
         enviar_telegram(f"[B08-V1 Futuros] Prueba Shadow exitosa. Balance: `${st['balance']:.2f}`.")
