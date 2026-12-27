@@ -1,25 +1,16 @@
 {
-  "balance": 59.1,
+  "balance": 58.82,
   "ultimas_velas": {
-    "ADAUSDT": 1798379100000,
-    "ATOMUSDT": 1798379100000,
-    "UNIUSDT": 1798379100000,
-    "NEARUSDT": 1798379100000,
-    "LINKUSDT": 1798379100000,
-    "DOTUSDT": 1798379100000,
-    "SOLUSDT": 1798379100000,
-    "AVAXUSDT": 1798379100000
+    "ADAUSDT": 1798397100000,
+    "ATOMUSDT": 1798397100000,
+    "UNIUSDT": 1798397100000,
+    "NEARUSDT": 1798397100000,
+    "LINKUSDT": 1798397100000,
+    "DOTUSDT": 1798397100000,
+    "SOLUSDT": 1798397100000,
+    "AVAXUSDT": 1798397100000
   },
-  "posiciones": {
-    "AVAXUSDT": {
-      "dir": "SHORT",
-      "ep": 5.771,
-      "sl": 5.8023,
-      "tp": 5.6833,
-      "qty": 7.5,
-      "tin": "2026-12-27 06:15"
-    }
-  },
+  "posiciones": {},
   "historial": [
     {
       "Activo": "NEARUSDT",
@@ -83,6 +74,15 @@
       "Motivo": "SL",
       "PyG": -0.25,
       "Balance": 59.1
+    },
+    {
+      "Activo": "AVAXUSDT",
+      "Dir": "SHORT",
+      "Entrada": "2026-12-27 06:15",
+      "Salida": "2026-12-27 10:30",
+      "Motivo": "SL",
+      "PyG": -0.28,
+      "Balance": 58.82
     }
   ]
 }
