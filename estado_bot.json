@@ -1,16 +1,25 @@
 {
   "balance": 58.82,
   "ultimas_velas": {
-    "ADAUSDT": 1798422300000,
-    "ATOMUSDT": 1798422300000,
-    "UNIUSDT": 1798422300000,
-    "NEARUSDT": 1798422300000,
-    "LINKUSDT": 1798422300000,
-    "DOTUSDT": 1798422300000,
-    "SOLUSDT": 1798422300000,
-    "AVAXUSDT": 1798422300000
+    "ADAUSDT": 1798451100000,
+    "ATOMUSDT": 1798451100000,
+    "UNIUSDT": 1798451100000,
+    "NEARUSDT": 1798451100000,
+    "LINKUSDT": 1798451100000,
+    "DOTUSDT": 1798451100000,
+    "SOLUSDT": 1798451100000,
+    "AVAXUSDT": 1798451100000
   },
-  "posiciones": {},
+  "posiciones": {
+    "ADAUSDT": {
+      "dir": "SHORT",
+      "ep": 0.1215,
+      "sl": 0.1241,
+      "tp": 0.1141,
+      "qty": 89.0,
+      "tin": "2026-12-28 03:30"
+    }
+  },
   "historial": [
     {
       "Activo": "NEARUSDT",
